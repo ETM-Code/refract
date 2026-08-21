@@ -2,6 +2,7 @@ import {
   type CSSProperties,
   type PropsWithChildren,
   type ReactNode,
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -12,6 +13,15 @@ import {
   mapScaleMatrix,
   type DisplacementMapOptions,
 } from "./displacement";
+import {
+  type SharedRefractionLens,
+  useSharedRefractionLens,
+} from "./RefractionTarget";
+import {
+  buildFilterDefinitionKey,
+  getSvgBackdropFilterSupport,
+} from "./refraction";
+import { useVersionedFilterId } from "./useVersionedFilterId";
 
 export type GlassProps = PropsWithChildren<{
   /** rendered box size in px */
@@ -122,8 +132,15 @@ export function Glass(props: GlassProps) {
   const tintOpacity = props.tintOpacity ?? DEFAULTS.tintOpacity;
   const shadowOpacity = props.shadowOpacity ?? DEFAULTS.shadowOpacity;
 
+  const [glassElement, setGlassElement] = useState<HTMLDivElement | null>(null);
+  const setGlassRef = useCallback((node: HTMLDivElement | null) => {
+    setGlassElement(node);
+  }, []);
+  const [supportsSvgBackdropFilter] = useState(() =>
+    getSvgBackdropFilterSupport(),
+  );
+
   const filterUid = useId().replace(/:/g, "");
-  const filterId = `gk-glass-${filterUid}`;
   const [mapUrl, setMapUrl] = useState("");
 
   const mapOptions = useMemo<DisplacementMapOptions>(
@@ -161,70 +178,128 @@ export function Glass(props: GlassProps) {
   const matrixScaleX = displacementScale > 0 ? scaleX / displacementScale : 0;
   const matrixScaleY = displacementScale > 0 ? scaleY / displacementScale : 0;
   const colorMatrix = mapScaleMatrix(matrixScaleX, matrixScaleY);
-  const backdropFilter = mapUrl
+  const filterDefinitionKey = buildFilterDefinitionKey({
+    mapUrl,
+    colorMatrix,
+    displacementScale,
+    chromaAmount,
+    blurAmount,
+    specularStrength,
+  });
+  const filterId = useVersionedFilterId(filterUid, filterDefinitionKey);
+  // CSS.supports() only proves the value parses; Safari and Firefox still do
+  // not apply SVG url() filters to backdrop-filter. Keep that fast path gated
+  // to Chromium-family engines and use the shared regular-filter layer
+  // elsewhere.
+  const hasManualSample = Boolean(sample);
+  const glassBackground = `rgba(${tintColor} / ${tintOpacity})`;
+  const backdropFilter = supportsSvgBackdropFilter && mapUrl
     ? `url(#${filterId})${blurAmount > 0 ? ` blur(${blurAmount}px)` : ""}`
-    : blurAmount > 0
+    : supportsSvgBackdropFilter && blurAmount > 0
       ? `blur(${blurAmount}px)`
       : "none";
   const sampleFilter = mapUrl ? `url(#${filterId})` : "none";
+  const sharedLens = useMemo<SharedRefractionLens | null>(() => {
+    if (supportsSvgBackdropFilter || hasManualSample || !glassElement || !mapUrl) {
+      return null;
+    }
+
+    return {
+      id: filterUid,
+      element: glassElement,
+      baseWidth: width,
+      baseHeight: height,
+      borderRadius,
+      mapUrl,
+      displacementScale,
+      matrixScaleX,
+      matrixScaleY,
+      chromaAmount,
+      blurAmount,
+      specularStrength,
+      definitionKey: filterDefinitionKey,
+    };
+  }, [
+    blurAmount,
+    borderRadius,
+    chromaAmount,
+    displacementScale,
+    filterDefinitionKey,
+    filterUid,
+    glassElement,
+    hasManualSample,
+    height,
+    mapUrl,
+    matrixScaleX,
+    matrixScaleY,
+    specularStrength,
+    supportsSvgBackdropFilter,
+    width,
+  ]);
+  const sharedLayerActive = useSharedRefractionLens(sharedLens);
+  const shouldRenderTint = hasManualSample || sharedLayerActive;
+  const shouldRenderLocalFilter = supportsSvgBackdropFilter || hasManualSample;
 
   return (
     <div
+      ref={setGlassRef}
       className={`gk-glass ${className ?? ""}`}
       style={{
         width,
         height,
         borderRadius,
-        background: `rgba(${tintColor} / ${tintOpacity})`,
+        background: shouldRenderTint ? "transparent" : glassBackground,
         boxShadow: `0 24px 80px rgba(8, 15, 35, ${shadowOpacity}), inset 0 0 0 1px rgba(255,255,255,.55), inset 0 -16px 34px rgba(255,255,255,.18)`,
         backdropFilter,
         WebkitBackdropFilter: backdropFilter,
         ...style,
       }}
     >
-      <svg aria-hidden="true" className="gk-glass__defs" focusable="false" width="0" height="0">
-        <defs>
-          <filter
-            id={filterId}
-            filterUnits="objectBoundingBox"
-            primitiveUnits="objectBoundingBox"
-            colorInterpolationFilters="sRGB"
-            x="0" y="0" width="1" height="1"
-          >
-            {mapUrl && (
-              <>
-                <feFlood floodColor="rgb(128,128,128)" floodOpacity="1" result="mapBg" />
-                <feImage href={mapUrl} preserveAspectRatio="none" result="rawMap" />
-                <feComposite in="rawMap" in2="mapBg" operator="over" result="map" />
-                <feColorMatrix in="map" type="matrix" values={colorMatrix} result="scaledMap" />
-                {blurAmount > 0 && (
-                  <feGaussianBlur in="SourceGraphic" stdDeviation={`${blurAmount / width} ${blurAmount / height}`} result="blurred" />
-                )}
-                {chromaAmount > 0 ? (
-                  <>
-                    <feDisplacementMap in={blurAmount > 0 ? "blurred" : "SourceGraphic"} in2="scaledMap" scale={displacementScale * (1 + 0.2 * chromaAmount)} xChannelSelector="R" yChannelSelector="G" />
-                    <feColorMatrix type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="dispR" />
-                    <feDisplacementMap in={blurAmount > 0 ? "blurred" : "SourceGraphic"} in2="scaledMap" scale={displacementScale * (1 + 0.1 * chromaAmount)} xChannelSelector="R" yChannelSelector="G" />
-                    <feColorMatrix type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="dispG" />
-                    <feDisplacementMap in={blurAmount > 0 ? "blurred" : "SourceGraphic"} in2="scaledMap" scale={displacementScale} xChannelSelector="R" yChannelSelector="G" />
-                    <feColorMatrix type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="dispB" />
-                    <feComposite in="dispR" in2="dispG" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" />
-                    <feComposite in2="dispB" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" result="lensResult" />
-                  </>
-                ) : (
-                  <feDisplacementMap in={blurAmount > 0 ? "blurred" : "SourceGraphic"} in2="scaledMap" scale={displacementScale} xChannelSelector="R" yChannelSelector="G" result="lensResult" />
-                )}
-                <feColorMatrix in="map" type="matrix" values={`0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 1 0 ${-128 / 255}`} result="specMask" />
-                <feComposite in="specMask" in2="lensResult" operator="arithmetic" k1="0" k2={specularStrength} k3="1" k4="0" result="lensResult" />
-                <feFlood floodColor="black" floodOpacity="1" result="lensMask" />
-                <feComposite in="SourceGraphic" in2="lensMask" operator="out" result="holedSource" />
-                <feComposite in="lensResult" in2="holedSource" operator="over" />
-              </>
-            )}
-          </filter>
-        </defs>
-      </svg>
-      {sample && (
+      {shouldRenderLocalFilter && (
+        <svg aria-hidden="true" className="gk-glass__defs" focusable="false" width="0" height="0">
+          <defs>
+            <filter
+              id={filterId}
+              filterUnits="objectBoundingBox"
+              primitiveUnits="objectBoundingBox"
+              colorInterpolationFilters="sRGB"
+              x="0" y="0" width="1" height="1"
+            >
+              {mapUrl && (
+                <>
+                  <feFlood floodColor="rgb(128,128,128)" floodOpacity="1" result="mapBg" />
+                  <feImage href={mapUrl} preserveAspectRatio="none" result="rawMap" />
+                  <feComposite in="rawMap" in2="mapBg" operator="over" result="map" />
+                  <feColorMatrix in="map" type="matrix" values={colorMatrix} result="scaledMap" />
+                  {blurAmount > 0 && (
+                    <feGaussianBlur in="SourceGraphic" stdDeviation={`${blurAmount / width} ${blurAmount / height}`} result="blurred" />
+                  )}
+                  {chromaAmount > 0 ? (
+                    <>
+                      <feDisplacementMap in={blurAmount > 0 ? "blurred" : "SourceGraphic"} in2="scaledMap" scale={displacementScale * (1 + 0.2 * chromaAmount)} xChannelSelector="R" yChannelSelector="G" />
+                      <feColorMatrix type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="dispR" />
+                      <feDisplacementMap in={blurAmount > 0 ? "blurred" : "SourceGraphic"} in2="scaledMap" scale={displacementScale * (1 + 0.1 * chromaAmount)} xChannelSelector="R" yChannelSelector="G" />
+                      <feColorMatrix type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="dispG" />
+                      <feDisplacementMap in={blurAmount > 0 ? "blurred" : "SourceGraphic"} in2="scaledMap" scale={displacementScale} xChannelSelector="R" yChannelSelector="G" />
+                      <feColorMatrix type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="dispB" />
+                      <feComposite in="dispR" in2="dispG" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" />
+                      <feComposite in2="dispB" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" result="lensResult" />
+                    </>
+                  ) : (
+                    <feDisplacementMap in={blurAmount > 0 ? "blurred" : "SourceGraphic"} in2="scaledMap" scale={displacementScale} xChannelSelector="R" yChannelSelector="G" result="lensResult" />
+                  )}
+                  <feColorMatrix in="map" type="matrix" values={`0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 1 0 ${-128 / 255}`} result="specMask" />
+                  <feComposite in="specMask" in2="lensResult" operator="arithmetic" k1="0" k2={specularStrength} k3="1" k4="0" result="lensResult" />
+                  <feFlood floodColor="black" floodOpacity="1" result="lensMask" />
+                  <feComposite in="SourceGraphic" in2="lensMask" operator="out" result="holedSource" />
+                  <feComposite in="lensResult" in2="holedSource" operator="over" />
+                </>
+              )}
+            </filter>
+          </defs>
+        </svg>
+      )}
+      {hasManualSample && (
         <div className="gk-glass__sample" style={{ filter: sampleFilter }}>
           <div
             className="gk-glass__sample-inner"
@@ -237,6 +312,9 @@ export function Glass(props: GlassProps) {
             {sample}
           </div>
         </div>
+      )}
+      {shouldRenderTint && (
+        <div className="gk-glass__tint" style={{ background: glassBackground }} />
       )}
       <div className="gk-glass__sheen" />
       <div className="gk-glass__content">{children}</div>

@@ -27,6 +27,7 @@
   inset: 0;
   pointer-events: none;
   border-radius: inherit;
+  z-index: 3;
   background: linear-gradient(
     150deg,
     rgba(255, 255, 255, 0.3) 0%,
@@ -39,7 +40,7 @@
 .gk-glass__content {
   position: relative;
   height: 100%;
-  z-index: 2;
+  z-index: 4;
 }
 
 .gk-glass__sample {
@@ -48,6 +49,47 @@
   overflow: hidden;
   border-radius: inherit;
   z-index: 1;
+}
+
+.gk-glass__sample-inner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  transform-origin: top left;
+}
+
+.gk-glass__tint {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  z-index: 2;
+}
+
+.gk-refraction-layer__defs {
+  position: fixed;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.gk-refraction-layer {
+  position: fixed;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: var(--gk-refraction-layer-z-index, 1);
+  transform: translateZ(0);
+  will-change: filter, clip-path;
+}
+
+.gk-refraction-layer__content {
+  position: absolute;
+  pointer-events: none;
+}
+
+.gk-refraction-layer [data-refraction-target-clone] {
+  pointer-events: none;
 }
 
 /* ---------------------------------------------------------------- draggable */

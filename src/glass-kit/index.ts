@@ -7,6 +7,11 @@ import "./kit.css";
 
 export { Glass } from "./Glass";
 export type { GlassProps } from "./Glass";
+export {
+  RefractionProvider,
+  RefractionTarget,
+  useRefractionTarget,
+} from "./RefractionTarget";
 
 export { GlassPanel } from "./GlassPanel";
 export { GlassButton } from "./GlassButton";
